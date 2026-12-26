@@ -1,101 +1,140 @@
-import cv2
-import pyautogui
-import tkinter as tk
-from PIL import ImageTk, Image
+"""Private stdin/stdout worker for the desktop app. No server or script evaluation."""
 
-# 创建一个窗口
-window = tk.Tk()
-window.title("自动点击")
-window.geometry("400x300")
+import base64
+import json
+import os
+import sys
+import threading
+from pathlib import Path
 
-# 创建一个标签用于显示目标图片a
-label_a = tk.Label(window)
-label_a.pack()
+import engine
+from generator import generate, step
 
-# 创建一个标签用于显示目标图片b
-label_b = tk.Label(window)
-label_b.pack()
-
-# 读取目标图片a和目标图片b
-# target_image_a = cv2.imread('target_image_a.png')
-# target_image_b = cv2.imread('target_image_b.png')
-target_image_a = cv2.imread('a.png')
-target_image_b = cv2.imread('b.png')
-
-# 获取屏幕尺寸
-screen_width, screen_height = pyautogui.size()
-
-# 初始化标志变量
-is_clicked_a = False
+ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+FAILURES = os.environ.get("CCC_FAILURES") or str(Path.home() / "ClickClickClick" / "Failures")
+MAX_LINE = 42 * 1024 * 1024
 
 
-def update_images():
-    global is_clicked_a
-
-    # 在屏幕上查找目标图片a
-    result_a = pyautogui.locateOnScreen(target_image_a,confidence=0.8)
-
-    # 如果找到目标图片a
-    if result_a is not None:
-        # 获取目标图片a的中心坐标
-        target_x_a, target_y_a, target_width_a, target_height_a = result_a
-        target_center_x_a = target_x_a + target_width_a / 2
-        target_center_y_a = target_y_a + target_height_a / 2
-        print("target_center_x_a:", target_center_x_a, "target_center_y_a:", target_center_y_a)
-
-        # 移动鼠标到目标图片a的中心坐标并进行点击
-        pyautogui.moveTo(target_center_x_a, target_center_y_a)
-        pyautogui.click()
-        print("点击了a")
-        # 弹窗提示信息
-        label_a.config(text="点击了a")
-
-        # 更新标志变量
-        is_clicked_a = True
-
-        # 如果已经点击了图片a，则继续查找目标图片b
-    if is_clicked_a:
-        # 在屏幕上查找目标图片b
-        result_b = pyautogui.locateOnScreen(target_image_b,confidence=0.8)
-
-        # 如果找到目标图片b
-        if result_b is not None:
-            # 获取目标图片b的中心坐标
-            target_x_b, target_y_b, target_width_b, target_height_b = result_b
-            target_center_x_b = target_x_b + target_width_b / 2
-            target_center_y_b = target_y_b + target_height_b / 2
-            print("target_center_x_b:", target_center_x_b, "target_center_y_b:", target_center_y_b)
-
-            # 移动鼠标到目标图片b的中心坐标并进行点击
-            pyautogui.moveTo(target_center_x_b, target_center_y_b)
-            pyautogui.click()
-            print("点击了b")
-            # 弹窗提示信息
-            label_b.config(text="点击了b")
-
-            # 重置标志变量
-            is_clicked_a = False
-
-            # 更新目标图片a的标签
-    img_a = Image.fromarray(cv2.cvtColor(target_image_a, cv2.COLOR_BGR2RGB))
-    img_a = img_a.resize((100, 100))
-    img_a = ImageTk.PhotoImage(img_a)
-    # label_a.configure(image=img_a)
-    label_a.image = img_a
-
-    # 更新目标图片b的标签
-    img_b = Image.fromarray(cv2.cvtColor(target_image_b, cv2.COLOR_BGR2RGB))
-    img_b = img_b.resize((100, 100))
-    img_b = ImageTk.PhotoImage(img_b)
-    # label_b.configure(image=img_b)
-    label_b.image = img_b
-
-    # 每隔一段时间更新图片
-    window.after(1000, update_images)
+def legacy():
+    def image(name):
+        png = base64.b64encode((ROOT / f"{name.lower()}.png").read_bytes()).decode()
+        return step("image", label=f"定位并点击 {name}", threshold=0.8,
+                    image="data:image/png;base64," + png)
+    return engine.validate({"version": 2, "name": "经典双图点击", "steps": [image("A"), image("B")]})
 
 
-# 启动图片更新
-update_images()
+def self_test():
+    """Verify the frozen native dependencies without opening or reading the desktop."""
+    from PIL import Image
+    from driver import match_image
 
-# 启动窗口的主循环
-window.mainloop()
+    legacy()
+    for target in ("a.png", "b.png"):
+        with Image.open(ROOT / target) as template:
+            frame = Image.new("RGB", (template.width + 60, template.height + 40), "#282a36")
+            frame.paste(template, (25, 10))
+            if match_image(frame, template, .99) != (25 + template.width // 2, 10 + template.height // 2):
+                raise RuntimeError("Template match failed")
+    print("ClickRunner: Pillow, NumPy, OpenCV and legacy templates OK")
+
+
+def dispatch(request, stop, emit):
+    command = request["command"]
+    if command == "validate":
+        return engine.validate(request.get("flow"))
+    if command == "generate":
+        return generate(request.get("prompt"))
+    if command == "legacy":
+        return legacy()
+    if command == "run" and request.get("preview") is True:
+        return engine.run(request.get("flow"), None, emit, stop, preview=True)
+
+    import driver
+    driver.enable_dpi()
+    if command == "info":
+        return driver.bounds()
+    if command == "record":
+        recorded = []
+
+        def append(item):
+            recorded.append(step(item.pop("type"), **item))
+            emit({"type": "status", "message": f"已录制 {len(recorded)} 步"})
+
+        driver.record(stop, request["indicator"], append)
+        if not recorded:
+            return []
+        return engine.validate({"version": 2, "name": "录制动作", "steps": recorded})["steps"]
+    desktop = driver.Desktop(stop, FAILURES)
+    if command == "capture":
+        region = request.get("region")
+        if (type(region) is not list or len(region) != 4 or any(type(i) is not int for i in region)
+                or min(region[2:]) <= 0 or region[2] * region[3] > engine.MAX_PIXELS):
+            raise ValueError("请框选不超过 1600 万像素的区域")
+        image = desktop.capture(tuple(region))
+        engine.validate({"version": 2, "name": "截图", "steps": [step("image", image=image)]})
+        return image
+    if command == "run" and request.get("preview") is False:
+        return engine.run(request.get("flow"), desktop, emit, stop,
+                          capture_failure=request.get("captureFailure", False))
+    raise ValueError("无法识别的请求")
+
+
+def serve(source, output):
+    """Keep reading cancellations even while the worker is waiting on an OS operation."""
+    lock = threading.Lock()
+    active = None
+
+    def send(**fields):
+        with lock:
+            output.write(json.dumps(fields, ensure_ascii=False, separators=(",", ":")) + "\n")
+            output.flush()
+
+    def execute(request, stop, done):
+        ident = request["id"]
+        try:
+            result = dispatch(request, stop, lambda event: send(id=ident, event={"type": "log", **event}))
+            response = {"result": result}
+        except (ValueError, KeyError) as error:
+            response = {"error": str(error) if isinstance(error, ValueError) else "请求缺少参数"}
+        except Exception as error:
+            response = {"error": str(error) if getattr(error, "safe_message", False)
+                        else f"执行器异常（{type(error).__name__}）"}
+        done.set()
+        send(id=ident, **response)
+
+    try:
+        while line := source.readline(MAX_LINE + 1):
+            if len(line) > MAX_LINE:
+                break
+            try:
+                request = json.loads(line)
+                if not isinstance(request, dict) or type(request.get("id")) is not int:
+                    raise ValueError
+            except (ValueError, RecursionError):
+                send(id=None, error="请求格式无效")
+                continue
+            ident = request["id"]
+            if request.get("command") == "stop":
+                if active and ident == active[0]:
+                    active[1].set()
+                continue
+            if active and not active[2].is_set():
+                send(id=ident, error="请先结束当前操作")
+                continue
+            cancel, done = threading.Event(), threading.Event()
+            worker = threading.Thread(target=execute, args=(request, cancel, done), daemon=True)
+            active = ident, cancel, done, worker
+            worker.start()
+    finally:
+        if active:
+            active[1].set()
+            active[3].join(timeout=3)
+
+
+if __name__ == "__main__":
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+    else:
+        serve(sys.stdin, sys.stdout)

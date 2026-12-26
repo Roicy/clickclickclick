@@ -1,0 +1,78 @@
+// Exercise the private desktop bridge in a new profile. No physical input or real recording.
+// The only live test flow is a wait. Trigger the registered handler directly.
+const { _electron } = require('playwright-core')
+const path = require('path')
+const fs = require('fs')
+const assert = require('assert/strict')
+const root = path.resolve(__dirname, '..')
+fs.mkdirSync(path.join(root, 'build'), {recursive: true})
+const dir = fs.mkdtempSync(path.join(root, 'build', 'smoke-'))
+const packaged = !!process.argv[2]
+const exe = packaged ? path.resolve(process.argv[2]) : require('electron')
+const args = ['--disable-gpu','--user-data-dir='+dir,...(packaged ? [] : [root])]
+const pause = ms => new Promise(resolve=>setTimeout(resolve, ms))
+;(async()=>{
+ const app = await _electron.launch({executablePath:exe,args,env:{...process.env,APPDATA:dir,LOCALAPPDATA:dir},timeout:18000})
+ try{
+  const page=await app.firstWindow({timeout:8000})
+  page.setDefaultTimeout(6000)
+  page.on('pageerror',e=>console.log('page error',e.message))
+  page.on('console',m=>{if(m.type()==='error') console.log(m.text().slice(0,160))})
+  await page.locator('.preview').waitFor()
+  await page.waitForTimeout(450)
+  console.log('Editor',await page.title(),await page.evaluate(()=>[innerWidth,innerHeight,typeof window.require,!!window.studio]))
+  await page.screenshot({path:path.join(dir,'editor.png')})
+  await page.locator('.preview').click()
+  await page.getByText('流程预览完成',{exact:false}).first().waitFor()
+  console.log('Preview ok')
+  const sample=await page.evaluate(async()=>studio.generate('如果出现文字“确认”：点击文字“确认”；否则等待 1 秒'))
+  assert.equal(sample.steps[0].then[0].type,'ocr')
+  const template=await page.evaluate(async()=>studio.legacy())
+  assert.equal(template.steps[1].image.startsWith('data:image/png;base64,'),true)
+  const existing=await page.evaluate(async f=>studio.run(f,{preview:true}),template)
+  assert.equal(existing.status,'completed')
+  const out=path.join(dir,'example.ccc.json')
+  await app.evaluate(({dialog,globalShortcut},file)=>{
+     dialog.showSaveDialog=async()=>({filePath:file,canceled:false})
+     dialog.showOpenDialog=async()=>({filePaths:[file],canceled:false})
+     dialog.showMessageBox=async()=>({response:0})
+     const register=globalShortcut.register.bind(globalShortcut)
+     global.__test={}
+     globalShortcut.register=(key,cb)=>{global.__test[key]=cb; if(key==='F8') setTimeout(()=>global.__test.F10(),500); return register(key,cb)}
+  },out)
+  const rt=await page.evaluate(async flow=>{await studio.save(flow);return studio.open()},sample)
+  assert.deepEqual(rt,sample)
+  assert(!await page.evaluate(async()=>studio.record()))
+  assert(!await page.evaluate(async()=>studio.run(await studio.generate('等待 1 秒'),{preview:false})))
+  console.log('Generator, legacy, save/open, cancel ok')
+  await app.evaluate(({dialog})=>{dialog.showMessageBox=async()=>({response:1})})
+  const run=page.evaluate(async()=>studio.run(await studio.generate('等待 30 秒'),{preview:false,captureFailure:false})).catch(e=>({status:'failed',message:e.message}))
+  const stage=await Promise.race([run,pause(3850).then(()=>null)])
+  if(stage) throw Error(JSON.stringify(stage))
+  const keys=await app.evaluate(({globalShortcut,BrowserWindow})=>[globalShortcut.isRegistered('F10'),BrowserWindow.getAllWindows().map(w=>w.isVisible())])
+  console.log('Wait running',keys)
+  assert.equal(keys[0],true)
+  const now=Date.now()
+  await app.evaluate(()=>global.__test.F10())
+  const status=await run
+  console.log('Cancel result',status,'ms',Date.now()-now)
+  assert.equal(status.status,'stopped')
+  assert.equal(await app.evaluate(({globalShortcut})=>globalShortcut.isRegistered('F10')),false)
+  const rec=page.evaluate(()=>studio.record()).catch(e=>e.message)
+  assert.equal(await rec,null)
+  assert(await app.evaluate(()=>typeof global.__test.F8 === 'function'))
+  console.log('Recording countdown abort ok')
+  const prep=app.waitForEvent('window',{timeout:4500})
+  const point=page.evaluate(()=>studio.point()).catch(e=>e.message)
+  const window=await prep
+  await window.waitForSelector('#mask',{timeout:4000})
+  await window.mouse.click(210,200)
+  const coords=await point
+  console.log('Selection',coords)
+  assert(Number.isInteger(coords.x))
+  console.log('All passed')
+ } finally {
+   await app.evaluate(({BrowserWindow})=>{for(const win of BrowserWindow.getAllWindows())win.destroy()}).catch(()=>{})
+   await app.close().catch(()=>{})
+ }
+})().catch(err=>{console.error(err);process.exitCode=1})

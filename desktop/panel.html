@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+  <title>ClickClickClick</title>
+  <style>
+    * { box-sizing:border-box }
+    body { margin:0; overflow:hidden; user-select:none; font:14px "Microsoft YaHei UI",sans-serif; color:white }
+    #bar { display:flex; align-items:center; gap:12px; height:100vh; padding:10px 14px; background:#19233d; -webkit-app-region:drag }
+    #lamp { width:11px; height:11px; background:#54e4bf; border-radius:50%; box-shadow:0 0 0 5px #ffffff13 }
+    #bar.record #lamp { background:#ff6767 }
+    #message { font-weight:600; flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+    button { border:0; font:bold 13px "Microsoft YaHei UI"; color:#fff; padding:8px 14px; cursor:pointer;
+      background:#dc4758; border-radius:7px; -webkit-app-region:no-drag }
+    button:hover { background:#f25c6d }
+    #help { position:absolute; top:22px; left:50%; transform:translateX(-50%); padding:12px 20px; border-radius:10px; background:#19233d }
+    #mask { position:fixed; inset:0; background:#16214030; cursor:crosshair }
+    #box { position:absolute; border:2px solid #88ffee; background:#88ffee22; pointer-events:none }
+    [hidden] { display:none !important }
+  </style>
+</head>
+<body>
+  <div id="bar" hidden><i id="lamp"></i><span id="message">准备中</span><button>停止 · F10</button></div>
+  <div id="mask" hidden><span id="help"></span><div id="box" hidden></div></div>
+  <script src="./panel.js"></script>
+</body></html>
